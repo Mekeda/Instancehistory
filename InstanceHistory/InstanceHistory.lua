@@ -2,8 +2,8 @@ local addonName, ns = ...
 
 local HOUR_SECONDS = 3600
 local MAX_LEVEL = 60
-local INSTANCE_CAP = 10
-local INSTANCE_WARN = 9
+local INSTANCE_CAP = 5
+local INSTANCE_WARN = 4
 
 local DEFAULT_ACCENT = { r = 0.09, g = 0.52, b = 0.82 }
 local DEFAULT_BAR_TEX = "Interface\\TargetingFrame\\UI-StatusBar"
@@ -60,11 +60,9 @@ local currentSessionEntry = nil
 local currentFullEntry = nil
 local currentZoneInTime = nil
 
--- Reusable tables to avoid per-tick garbage collection
 local activeHistory = {}
 local remainingList = {}
 
--- Forward declarations
 local ApplyLayout
 local UpdateDisplay
 local UpdateHistoryWindow
@@ -73,15 +71,12 @@ local RefreshTheme
 local ToggleHistoryWindow
 local OpenOptions
 
--- Preview timestamps when unlocked with 0 active instances (oldest = 29 Mins 5 Secs)
 local PREVIEW_REMAINING = { 1745, 2074, 2466, 2850, 3211 }
 
--- Base ElvUI Dark Palette
 local ELV_BG        = { 0.08, 0.08, 0.08, 0.95 }
 local ELV_WIDGET_BG = { 0.12, 0.12, 0.12, 1.00 }
 local ELV_BORDER    = { 0.22, 0.22, 0.22, 1.00 }
 
--- Registry of callbacks for dynamic theme & font updates
 local themeCallbacks = {}
 local function RegisterThemeCallback(fn)
     table.insert(themeCallbacks, fn)
@@ -2080,7 +2075,7 @@ local function CreateOptionsPanel()
     ApplyConfiguredFont(subtitle, 11)
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
     subtitle:SetTextColor(0.7, 0.7, 0.7, 1)
-    subtitle:SetText("Hourly instance lock tracker (10/hr cap), full run log (/ih history) & reset announcer.")
+    subtitle:SetText("Hourly instance lock tracker (5/hr cap), full run log (/ih history) & reset announcer.")
 
     local headerLine = canvas:CreateTexture(nil, "ARTWORK")
     headerLine:SetPoint("TOPLEFT", subtitle, "BOTTOMLEFT", 0, -8)
@@ -2153,7 +2148,7 @@ local function CreateOptionsPanel()
 
     local cb4 = OptCheckbox(
         "Notify When Approaching Instance Cap",
-        "Displays 'You are nearing the instances per hour limit.' when you enter your 9th instance within the hour.",
+        "Displays 'You are nearing the instances per hour limit.' when you enter your 4th instance within the hour.",
         function() return db.notifyNearLimit end,
         function(v) db.notifyNearLimit = v end
     )
@@ -2211,7 +2206,6 @@ local function CreateOptionsPanel()
     )
     scaleSlider:SetPoint("TOPLEFT", minSlider, "BOTTOMLEFT", 0, -6)
 
-    -- Right Column: Appearance, Media & Theme Color
     local col2Header = canvas:CreateFontString(nil, "OVERLAY")
     ApplyConfiguredFont(col2Header, 12)
     col2Header:SetPoint("TOPLEFT", headerLine, "BOTTOMLEFT", 310, -12)
@@ -2347,7 +2341,6 @@ local function CreateOptionsPanel()
     end)
     resetColBtn:SetPoint("LEFT", swatchBtn, "RIGHT", 5, 0)
 
-    -- Bottom Action Buttons
     local openHistBtn = CreateElvButton(canvas, "Full History (/ih history)", 155, 24, ToggleHistoryWindow)
     openHistBtn:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", 16, 14)
 
@@ -2452,8 +2445,11 @@ frame:SetScript("OnEvent", function(self, event, ...)
                 db[k] = (type(v) == "table") and {} or v
             end
         end
-        if db.maxInstances == 5 then
+        if db.maxInstances == 10 then
             db.maxInstances = INSTANCE_CAP
+        end
+        if db.minInstancesToShow and db.minInstancesToShow > INSTANCE_CAP then
+            db.minInstancesToShow = INSTANCE_CAP
         end
         charKey = GetCharKey()
         table.sort(db.history, SortByEntryTime)
