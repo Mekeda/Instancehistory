@@ -56,6 +56,7 @@ local db
 local charKey
 local pendingReset = false
 local wasInInstance = false
+local ignoreNextZoneIn = false
 local currentSessionEntry = nil
 local currentFullEntry = nil
 local currentZoneInTime = nil
@@ -317,6 +318,16 @@ local function PruneAndGetActiveHistory()
     end
 
     return activeHistory
+end
+
+local function FindLastCharEntry(active)
+    for i = #active, 1, -1 do
+        local entry = active[i]
+        if entry and entry.char == charKey then
+            return entry
+        end
+    end
+    return nil
 end
 
 local function AddActiveLocksToTooltip(active)
@@ -1597,6 +1608,7 @@ local function CheckInstanceStatus()
             currentFullEntry.duration = math.max(0, time() - currentFullEntry.time)
         end
         wasInInstance = false
+        ignoreNextZoneIn = false
         currentSessionEntry = nil
         currentFullEntry = nil
         currentZoneInTime = nil
@@ -1616,13 +1628,30 @@ local function CheckInstanceStatus()
     if IsSecret(instanceMapID) then instanceMapID = nil end
 
     if not wasInInstance then
+        local isReload = ignoreNextZoneIn
+        ignoreNextZoneIn = false
         wasInInstance = true
         currentZoneInTime = time()
 
         local active = PruneAndGetActiveHistory()
-        local lastEntry = active[#active]
+        local lastEntry = FindLastCharEntry(active)
+        local matchesLast = lastEntry
+            and lastEntry.mapID == instanceMapID
+            and lastEntry.difficulty == difficultyID
 
-        if pendingReset or not lastEntry or lastEntry.mapID ~= instanceMapID or lastEntry.difficulty ~= difficultyID then
+        if isReload then
+            if matchesLast then
+                currentSessionEntry = lastEntry
+                currentSessionEntry.name = name
+                currentFullEntry = FindFullEntry("time", lastEntry.time, lastEntry.char)
+                if currentFullEntry then
+                    currentFullEntry.name = name
+                end
+            else
+                currentSessionEntry = nil
+                currentFullEntry = nil
+            end
+        elseif pendingReset or not matchesLast then
             RecordNewInstance(name, instanceMapID, difficultyID, difficultyName, currentZoneInTime, nil)
         else
             currentSessionEntry = lastEntry
@@ -1680,10 +1709,22 @@ local function VerifyGUIDZoneUID(guid)
     end
 end
 
-if type(ResetInstances) == "function" and hooksecurefunc then
-    hooksecurefunc("ResetInstances", function()
-        pendingReset = true
-    end)
+if hooksecurefunc then
+    if type(ResetInstances) == "function" then
+        pcall(hooksecurefunc, "ResetInstances", function()
+            pendingReset = true
+        end)
+    end
+    if C_UI and type(C_UI.Reload) == "function" then
+        pcall(hooksecurefunc, C_UI, "Reload", function()
+            if db then db._reloadTime = time() end
+        end)
+    end
+    if type(ReloadUI) == "function" then
+        pcall(hooksecurefunc, "ReloadUI", function()
+            if db then db._reloadTime = time() end
+        end)
+    end
 end
 
 --------------------------------------------------------------------------------
@@ -2451,6 +2492,11 @@ frame:SetScript("OnEvent", function(self, event, ...)
         if db.minInstancesToShow and db.minInstancesToShow > INSTANCE_CAP then
             db.minInstancesToShow = INSTANCE_CAP
         end
+        if db._reloadTime and type(db._reloadTime) == "number" and (time() - db._reloadTime) <= 30 then
+            ignoreNextZoneIn = true
+        end
+        db._reloadTime = nil
+
         charKey = GetCharKey()
         table.sort(db.history, SortByEntryTime)
 
@@ -2481,7 +2527,17 @@ frame:SetScript("OnEvent", function(self, event, ...)
         CreateMinimapButton()
         RefreshTheme()
 
-    elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        local _, isReloadingUi = ...
+        if not IsSecret(isReloadingUi) and isReloadingUi then
+            ignoreNextZoneIn = true
+        end
+        if db and db.useClassColor then
+            RefreshTheme()
+        end
+        CheckInstanceStatus()
+
+    elseif event == "ZONE_CHANGED_NEW_AREA" then
         if db and db.useClassColor then
             RefreshTheme()
         end
