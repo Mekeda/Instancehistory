@@ -4,7 +4,7 @@ An hourly instance lockout tracker, full dungeon run logger, and reset announcer
 
 ## Features
 
-* **10-Instance Hourly Lockout Bar:** Tracks dungeon and raid entries over a rolling 1-hour window with a visual progress bar, per-entry tick markers, and a live countdown to your oldest expiring lock.
+* **5-Instance Hourly Lockout Bar:** Tracks dungeon and raid entries over a rolling 1-hour window with a visual progress bar, per-entry tick markers, and a live countdown to your oldest expiring lock.
 * **Lockout Cap Warnings:** Prints a chat warning when you enter your 9th instance in an hour (`9/10`) and when you hit the hourly cap (`10/10`).
 * **Full Dungeon History Window (`/ih history`):**
   * Displays run `#` (click to toggle ascending/descending sort), **Instance**, class-colored **Character** with level, **Entered** timestamp, live/final **Duration**, and **Lock Status** (`Locked` / `Expired`).
