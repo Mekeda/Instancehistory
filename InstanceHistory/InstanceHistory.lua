@@ -2,8 +2,8 @@ local addonName, ns = ...
 
 local HOUR_SECONDS = 3600
 local MAX_LEVEL = 60
-local INSTANCE_CAP = 10
-local INSTANCE_WARN = 9
+local INSTANCE_CAP = 5
+local INSTANCE_WARN = 4
 
 local DEFAULT_ACCENT = { r = 0.09, g = 0.52, b = 0.82 }
 local DEFAULT_BAR_TEX = "Interface\\TargetingFrame\\UI-StatusBar"
@@ -44,6 +44,8 @@ local defaults = {
     fullHistory = {},
     lastResetByName = {},
     lastResetByChar = {},
+    lastResetTime = 0,
+    lastResetSender = nil,
     histWidth = 700,
     histHeight = 360,
     histPoint = "CENTER",
@@ -62,6 +64,7 @@ local wasInInstance = false
 local currentSessionEntry = nil
 local currentFullEntry = nil
 local currentZoneInTime = nil
+local initialLoginTime = 0
 
 local activeHistory = {}
 local remainingList = {}
@@ -241,9 +244,16 @@ local PAT_RESET_ZONING        = MakeSystemPattern(INSTANCE_RESET_FAILED_ZONING, 
 local function GetCharKey()
     local name = UnitName("player")
     local realm = GetRealmName()
-    name = IsAccessibleString(name) and name or "Unknown"
-    realm = IsAccessibleString(realm) and realm or "Realm"
+    name = (IsAccessibleString(name) and name ~= "" and name ~= "Unknown") and name or "Unknown"
+    realm = (IsAccessibleString(realm) and realm ~= "") and realm or "Realm"
     return name .. "-" .. realm
+end
+
+local function RefreshCharKey()
+    local key = GetCharKey()
+    if not charKey or not key:match("^Unknown%-") then
+        charKey = key
+    end
 end
 
 local function FormatTimeRemaining(seconds)
@@ -369,14 +379,29 @@ end
 
 local function TriggerLimitNotification(count)
     local msg
+    local isCap = false
     if count == INSTANCE_WARN then
         msg = "You are nearing the instances per hour limit."
     elseif count >= INSTANCE_CAP then
         msg = string.format("You have reached the %d instances per hour limit!", INSTANCE_CAP)
+        isCap = true
     else
         return
     end
-    PrintAddonMsg(string.format("|cffffcc00%s (%d/%d in the last hour)|r", msg, count, INSTANCE_CAP))
+
+    local fullMsg = string.format("%s (%d/%d in the last hour)", msg, count, INSTANCE_CAP)
+    PrintAddonMsg(string.format("|cff%s%s|r", isCap and "ff4444" or "ffcc00", fullMsg))
+
+    if RaidNotice_AddMessage and RaidWarningFrame then
+        local color = isCap and { r = 1, g = 0.25, b = 0.25 } or (ChatTypeInfo and ChatTypeInfo["RAID_WARNING"]) or { r = 1, g = 0.8, b = 0 }
+        pcall(RaidNotice_AddMessage, RaidWarningFrame, fullMsg, color)
+    elseif UIErrorsFrame and UIErrorsFrame.AddMessage then
+        pcall(UIErrorsFrame.AddMessage, UIErrorsFrame, fullMsg, 1, isCap and 0.25 or 0.8, isCap and 0.25 or 0, 1)
+    end
+
+    if PlaySound and SOUNDKIT and SOUNDKIT.RAID_WARNING then
+        pcall(PlaySound, SOUNDKIT.RAID_WARNING, "Master")
+    end
 end
 
 local function ResetBarPosition()
@@ -426,6 +451,7 @@ end
 local function RecordResetForGroup(resetName, fromClick)
     if not db then return end
     local now = time()
+    local selfName = GetShortName(UnitName("player"))
     if IsAccessibleString(resetName) and resetName ~= "" then
         db.lastResetByName[resetName] = now
     end
@@ -436,11 +462,20 @@ local function RecordResetForGroup(resetName, fromClick)
             prev[name] = db.lastResetByChar[name] or false
             db.lastResetByChar[name] = now
         end
-        resetRollback = { time = now, prev = prev }
+        resetRollback = {
+            time = now,
+            prev = prev,
+            prevResetTime = db.lastResetTime or 0,
+            prevResetSender = db.lastResetSender,
+        }
     else
         for name in pairs(members) do
             db.lastResetByChar[name] = now
         end
+    end
+    db.lastResetTime = now
+    if selfName then
+        db.lastResetSender = selfName
     end
 end
 
@@ -450,6 +485,8 @@ local function RollbackFailedReset()
         for name, oldTime in pairs(resetRollback.prev) do
             db.lastResetByChar[name] = oldTime or nil
         end
+        db.lastResetTime = resetRollback.prevResetTime or 0
+        db.lastResetSender = resetRollback.prevResetSender
     end
     resetRollback = nil
 end
@@ -1631,6 +1668,7 @@ local function GetLastCharActiveEntry(activeList)
 end
 
 local function RecordNewInstance(name, instanceMapID, difficultyID, difficultyName, timestamp, zoneUID)
+    RefreshCharKey()
     local _, playerClass = UnitClass("player")
     if not IsAccessibleString(playerClass) then playerClass = nil end
 
@@ -1656,8 +1694,15 @@ local function RecordNewInstance(name, instanceMapID, difficultyID, difficultyNa
     pendingReset = false
 
     local active = PruneAndGetActiveHistory()
-    if db.notifyNearLimit and (#active == INSTANCE_WARN or #active >= INSTANCE_CAP) then
-        TriggerLimitNotification(#active)
+    local activeCount = #active
+    if db.notifyNearLimit and (activeCount == INSTANCE_WARN or activeCount >= INSTANCE_CAP) then
+        if initialLoginTime > 0 and (GetTime() - initialLoginTime) < 4 then
+            C_Timer.After(2.0, function()
+                TriggerLimitNotification(activeCount)
+            end)
+        else
+            TriggerLimitNotification(activeCount)
+        end
     end
 
     UpdateDisplay()
@@ -1666,6 +1711,7 @@ end
 
 local function CheckInstanceStatus()
     if not db then return end
+    RefreshCharKey()
     local inInstance, instanceType = IsInInstance()
     if IsSecret(inInstance) or IsSecret(instanceType) then return end
 
@@ -1706,8 +1752,16 @@ local function CheckInstanceStatus()
             local myShortName = GetShortName(charKey)
             local nameResetTime = db.lastResetByName and db.lastResetByName[name]
             local charResetTime = db.lastResetByChar and myShortName and db.lastResetByChar[myShortName]
+            local globalResetTime = db.lastResetTime or 0
+            local senderInGroup = false
+            if db.lastResetSender and IsInGroup() then
+                local members = CollectGroupMemberShortNames()
+                senderInGroup = members[db.lastResetSender] and true or false
+            end
+
             if (nameResetTime and nameResetTime > lastEntry.time)
-                or (charResetTime and charResetTime > lastEntry.time) then
+                or (charResetTime and charResetTime > lastEntry.time)
+                or (globalResetTime > lastEntry.time and (senderInGroup or IsInGroup())) then
                 wasReset = true
             end
         end
@@ -2160,7 +2214,7 @@ local function CreateOptionsPanel()
     ApplyConfiguredFont(subtitle, 11)
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
     subtitle:SetTextColor(0.7, 0.7, 0.7, 1)
-    subtitle:SetText("Hourly instance lock tracker (10/hr cap), full run log (/ih history) & reset announcer.")
+    subtitle:SetText("Hourly instance lock tracker (5/hr cap), full run log (/ih history) & reset announcer.")
 
     local headerLine = canvas:CreateTexture(nil, "ARTWORK")
     headerLine:SetPoint("TOPLEFT", subtitle, "BOTTOMLEFT", 0, -8)
@@ -2233,7 +2287,7 @@ local function CreateOptionsPanel()
 
     local cb4 = OptCheckbox(
         "Notify When Approaching Instance Cap",
-        "Displays 'You are nearing the instances per hour limit.' when you enter your 9th instance within the hour.",
+        "Displays 'You are nearing the instances per hour limit.' when you enter your 4th instance within the hour.",
         function() return db.notifyNearLimit end,
         function(v) db.notifyNearLimit = v end
     )
@@ -2484,6 +2538,7 @@ end
 
 local EVENTS = {
     "ADDON_LOADED",
+    "PLAYER_LOGIN",
     "PLAYER_ENTERING_WORLD",
     "ZONE_CHANGED_NEW_AREA",
     "PLAYER_LOGOUT",
@@ -2528,10 +2583,14 @@ frame:SetScript("OnEvent", function(self, event, ...)
                 db[k] = (type(v) == "table") and {} or v
             end
         end
-        if db.maxInstances == 5 then
+        if db.maxInstances ~= INSTANCE_CAP then
             db.maxInstances = INSTANCE_CAP
         end
-        charKey = GetCharKey()
+        if (db.minInstancesToShow or 1) > INSTANCE_CAP then
+            db.minInstancesToShow = INSTANCE_CAP
+        end
+
+        RefreshCharKey()
         table.sort(db.history, SortByEntryTime)
 
         local now = time()
@@ -2544,6 +2603,10 @@ frame:SetScript("OnEvent", function(self, event, ...)
             if type(t) ~= "number" or (now - t) >= HOUR_SECONDS then
                 db.lastResetByChar[k] = nil
             end
+        end
+        if type(db.lastResetTime) ~= "number" or (now - db.lastResetTime) >= HOUR_SECONDS then
+            db.lastResetTime = 0
+            db.lastResetSender = nil
         end
 
         local _, playerClass = UnitClass("player")
@@ -2573,7 +2636,22 @@ frame:SetScript("OnEvent", function(self, event, ...)
         CreateMinimapButton()
         RefreshTheme()
 
-    elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+    elseif event == "PLAYER_LOGIN" then
+        RefreshCharKey()
+
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        local isInitialLogin = ...
+        if isInitialLogin then
+            initialLoginTime = GetTime()
+        end
+        RefreshCharKey()
+        if db and db.useClassColor then
+            RefreshTheme()
+        end
+        CheckInstanceStatus()
+
+    elseif event == "ZONE_CHANGED_NEW_AREA" then
+        RefreshCharKey()
         if db and db.useClassColor then
             RefreshTheme()
         end
