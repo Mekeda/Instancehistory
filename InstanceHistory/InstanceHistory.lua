@@ -389,19 +389,7 @@ local function TriggerLimitNotification(count)
         return
     end
 
-    local fullMsg = string.format("%s (%d/%d in the last hour)", msg, count, INSTANCE_CAP)
-    PrintAddonMsg(string.format("|cff%s%s|r", isCap and "ff4444" or "ffcc00", fullMsg))
-
-    if RaidNotice_AddMessage and RaidWarningFrame then
-        local color = isCap and { r = 1, g = 0.25, b = 0.25 } or (ChatTypeInfo and ChatTypeInfo["RAID_WARNING"]) or { r = 1, g = 0.8, b = 0 }
-        pcall(RaidNotice_AddMessage, RaidWarningFrame, fullMsg, color)
-    elseif UIErrorsFrame and UIErrorsFrame.AddMessage then
-        pcall(UIErrorsFrame.AddMessage, UIErrorsFrame, fullMsg, 1, isCap and 0.25 or 0.8, isCap and 0.25 or 0, 1)
-    end
-
-    if PlaySound and SOUNDKIT and SOUNDKIT.RAID_WARNING then
-        pcall(PlaySound, SOUNDKIT.RAID_WARNING, "Master")
-    end
+    PrintAddonMsg(string.format("|cff%s%s (%d/%d in the last hour)|r", isCap and "ff4444" or "ffcc00", msg, count, INSTANCE_CAP))
 end
 
 local function ResetBarPosition()
