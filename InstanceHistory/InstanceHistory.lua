@@ -2,8 +2,8 @@ local addonName, ns = ...
 
 local HOUR_SECONDS = 3600
 local MAX_LEVEL = 60
-local INSTANCE_CAP = 5
-local INSTANCE_WARN = 4
+local INSTANCE_CAP = 10
+local INSTANCE_WARN = 9
 
 local DEFAULT_ACCENT = { r = 0.09, g = 0.52, b = 0.82 }
 local DEFAULT_BAR_TEX = "Interface\\TargetingFrame\\UI-StatusBar"
@@ -42,7 +42,9 @@ local defaults = {
     yOfs = 180,
     history = {},
     fullHistory = {},
-    histWidth = 650,
+    lastResetByName = {},
+    lastResetByChar = {},
+    histWidth = 700,
     histHeight = 360,
     histPoint = "CENTER",
     histRelPoint = "CENTER",
@@ -55,8 +57,8 @@ local defaults = {
 local db
 local charKey
 local pendingReset = false
+local resetRollback = nil
 local wasInInstance = false
-local ignoreNextZoneIn = false
 local currentSessionEntry = nil
 local currentFullEntry = nil
 local currentZoneInTime = nil
@@ -83,9 +85,6 @@ local function RegisterThemeCallback(fn)
     table.insert(themeCallbacks, fn)
 end
 
---------------------------------------------------------------------------------
--- Secret Value Guards (WoW 12.0 / Forever Client)
---------------------------------------------------------------------------------
 local function IsSecret(val)
     if issecretvalue and issecretvalue(val) then
         return true
@@ -103,9 +102,11 @@ local function IsAccessibleString(val)
     return type(val) == "string"
 end
 
---------------------------------------------------------------------------------
--- Dynamic Accent & Class Color Resolution
---------------------------------------------------------------------------------
+local function GetShortName(name)
+    if not IsAccessibleString(name) then return nil end
+    return name:match("^([^%-]+)") or name
+end
+
 local function RGBToHex(r, g, b)
     r = math.max(0, math.min(255, math.floor((r or 0) * 255 + 0.5)))
     g = math.max(0, math.min(255, math.floor((g or 0) * 255 + 0.5)))
@@ -141,9 +142,6 @@ local function GetAccentColor()
     return r, g, b, RGBToHex(r, g, b)
 end
 
---------------------------------------------------------------------------------
--- Media Management (Built-in + LibSharedMedia-3.0 Support)
---------------------------------------------------------------------------------
 local builtinFonts = {
     { name = "Friz Quadrata TT", path = "Fonts\\FRIZQT__.TTF" },
     { name = "Arial Narrow",     path = "Fonts\\ARIALN.TTF" },
@@ -228,9 +226,6 @@ local function ApplyConfiguredFont(fontString, size, overrideOutline)
     end
 end
 
---------------------------------------------------------------------------------
--- Helpers & Pattern Matching for Instance Resets
---------------------------------------------------------------------------------
 local function MakeSystemPattern(globalString, unanchored)
     if not IsAccessibleString(globalString) then return nil end
     local body = globalString:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1"):gsub("%%%%s", "(.+)")
@@ -276,8 +271,16 @@ local function FormatShortDuration(seconds)
     return string.format("%ds", secs)
 end
 
+local function GetEntryDuration(e, now)
+    if not e then return nil end
+    if wasInInstance and e == currentFullEntry and e.time then
+        return math.max(e.duration or 0, (now or time()) - e.time)
+    end
+    return e.duration
+end
+
 local function FormatColoredChar(charStr, classFile, level)
-    local shortName = IsAccessibleString(charStr) and charStr:match("^([^%-]+)") or (IsAccessibleString(charStr) and charStr or "Unknown")
+    local shortName = GetShortName(charStr) or "Unknown"
     local c = GetClassColorTable(classFile)
     local colorHex = c and (c.colorStr or ("ff" .. RGBToHex(c.r, c.g, c.b))) or "ffcccccc"
     if type(level) == "number" and not IsSecret(level) and level > 0 then
@@ -318,16 +321,6 @@ local function PruneAndGetActiveHistory()
     end
 
     return activeHistory
-end
-
-local function FindLastCharEntry(active)
-    for i = #active, 1, -1 do
-        local entry = active[i]
-        if entry and entry.char == charKey then
-            return entry
-        end
-    end
-    return nil
 end
 
 local function AddActiveLocksToTooltip(active)
@@ -400,9 +393,67 @@ local function ClearActiveHistory()
     if UpdateHistoryWindow then UpdateHistoryWindow() end
 end
 
---------------------------------------------------------------------------------
--- ElvUI Skinning Helpers (Shared by Options & Full History Window)
---------------------------------------------------------------------------------
+local function CollectGroupMemberShortNames()
+    local members = {}
+    local selfName = GetShortName(UnitName("player"))
+    if selfName then
+        members[selfName] = true
+    end
+    if GetHomePartyInfo then
+        local ok, info = pcall(GetHomePartyInfo)
+        if ok and type(info) == "table" then
+            for _, n in ipairs(info) do
+                local short = GetShortName(n)
+                if short then members[short] = true end
+            end
+        end
+    end
+    if IsInRaid() then
+        local num = GetNumGroupMembers() or 0
+        for i = 1, num do
+            local short = GetShortName(UnitName("raid" .. i))
+            if short then members[short] = true end
+        end
+    elseif IsInGroup() then
+        for i = 1, 4 do
+            local short = GetShortName(UnitName("party" .. i))
+            if short then members[short] = true end
+        end
+    end
+    return members
+end
+
+local function RecordResetForGroup(resetName, fromClick)
+    if not db then return end
+    local now = time()
+    if IsAccessibleString(resetName) and resetName ~= "" then
+        db.lastResetByName[resetName] = now
+    end
+    local members = CollectGroupMemberShortNames()
+    if fromClick then
+        local prev = {}
+        for name in pairs(members) do
+            prev[name] = db.lastResetByChar[name] or false
+            db.lastResetByChar[name] = now
+        end
+        resetRollback = { time = now, prev = prev }
+    else
+        for name in pairs(members) do
+            db.lastResetByChar[name] = now
+        end
+    end
+end
+
+local function RollbackFailedReset()
+    if not db or not resetRollback then return end
+    if (time() - resetRollback.time) <= 2 then
+        for name, oldTime in pairs(resetRollback.prev) do
+            db.lastResetByChar[name] = oldTime or nil
+        end
+    end
+    resetRollback = nil
+end
+
 local function SetElvBorder(f, r, g, b, a)
     if not f._elvBorders then
         local top = f:CreateTexture(nil, "BORDER")
@@ -547,9 +598,6 @@ local function CreateElvCheckbox(parent, label, tooltip, getVal, setVal, onChang
     return btn
 end
 
---------------------------------------------------------------------------------
--- Tracker Frame UI Construction
---------------------------------------------------------------------------------
 local frame = CreateFrame("Frame", "InstanceHistoryFrame", UIParent)
 frame:SetSize(260, 52)
 frame:SetClampedToScreen(true)
@@ -600,9 +648,6 @@ local function GetTick(index)
     return ticks[index]
 end
 
---------------------------------------------------------------------------------
--- Minimap Button UI Construction
---------------------------------------------------------------------------------
 local minimapBtn
 local optMinimapCB
 
@@ -819,21 +864,18 @@ UpdateMinimapButton = function(precomputedActive)
     end
 end
 
---------------------------------------------------------------------------------
--- Full Dungeon History Window (/ih history)
---------------------------------------------------------------------------------
 local histFrame
 local optHistLockCB
 
 local function CreateHistoryWindow()
     if histFrame then return histFrame end
 
-    local MIN_W, MIN_H = 520, 220
+    local MIN_W, MIN_H = 580, 220
     local MAX_W, MAX_H = 1200, 900
     local ROW_HEIGHT = 22
 
     histFrame = CreateFrame("Frame", "InstanceHistoryLogFrame", UIParent)
-    histFrame:SetSize(db.histWidth or 650, db.histHeight or 360)
+    histFrame:SetSize(db.histWidth or 700, db.histHeight or 360)
     histFrame:SetPoint(db.histPoint or "CENTER", UIParent, db.histRelPoint or "CENTER", db.histX or 0, db.histY or 0)
     histFrame:SetFrameStrata("HIGH")
     histFrame:SetToplevel(true)
@@ -960,8 +1002,9 @@ local function CreateHistoryWindow()
     colHeader.cInst   = CreateColHeader("Instance")
     colHeader.cChar   = CreateColHeader("Character")
     colHeader.cDate   = CreateColHeader("Entered")
+    colHeader.cDur    = CreateColHeader("Duration")
     colHeader.cStatus = CreateColHeader("Lock Status")
-    colHeader.cells   = { colHeader.cNum, colHeader.cInst, colHeader.cChar, colHeader.cDate, colHeader.cStatus }
+    colHeader.cells   = { colHeader.cNum, colHeader.cInst, colHeader.cChar, colHeader.cDate, colHeader.cDur, colHeader.cStatus }
 
     local colNumBtn = CreateFrame("Button", nil, colHeader)
     colNumBtn:SetPoint("TOPLEFT", colHeader.cNum, "TOPLEFT", 0, 4)
@@ -1054,13 +1097,13 @@ local function CreateHistoryWindow()
     local isUpdatingScroll = false
 
     local function LayoutColumns(target, totalWidth)
-        local usable = math.max(460, totalWidth - 20)
-        local wNum, wDate, wStatus = 40, 130, 125
-        local flex  = math.max(120, usable - (wNum + wDate + wStatus))
+        local usable = math.max(480, totalWidth - 46)
+        local wNum, wDate, wDur, wStatus = 34, 118, 68, 120
+        local flex  = math.max(140, usable - (wNum + wDate + wDur + wStatus))
         local wInst = math.floor(flex * 0.56)
         local wChar = flex - wInst
 
-        local widths = { wNum, wInst, wChar, wDate, wStatus }
+        local widths = { wNum, wInst, wChar, wDate, wDur, wStatus }
         local x = 8
         for i, cell in ipairs(target.cells) do
             local w = widths[i]
@@ -1086,6 +1129,15 @@ local function CreateHistoryWindow()
         end
         if e.time then
             GameTooltip:AddDoubleLine("Entered At:", date("%Y-%m-%d %H:%M:%S", e.time), 0.8, 0.8, 0.8, 1, 1, 1)
+        end
+        local dur = GetEntryDuration(e, time())
+        if dur ~= nil then
+            local isActive = wasInInstance and e == currentFullEntry
+            local durStr = (isActive and dur == 0) and "0s" or FormatShortDuration(dur)
+            if isActive then
+                durStr = durStr .. " (In Progress)"
+            end
+            GameTooltip:AddDoubleLine("Duration:", durStr, 0.8, 0.8, 0.8, 1, 1, 1)
         end
         GameTooltip:Show()
     end
@@ -1118,8 +1170,9 @@ local function CreateHistoryWindow()
         row.cInst   = MakeCell()
         row.cChar   = MakeCell()
         row.cDate   = MakeCell()
+        row.cDur    = MakeCell()
         row.cStatus = MakeCell()
-        row.cells   = { row.cNum, row.cInst, row.cChar, row.cDate, row.cStatus }
+        row.cells   = { row.cNum, row.cInst, row.cChar, row.cDate, row.cDur, row.cStatus }
 
         row:SetScript("OnEnter", function(self)
             self.isHovered = true
@@ -1284,6 +1337,18 @@ local function CreateHistoryWindow()
                 row.cDate:SetText(e.time and date("%Y-%m-%d %H:%M", e.time) or "-")
                 row.cDate:SetTextColor(0.82, 0.82, 0.82, 1)
 
+                local dur = GetEntryDuration(e, now)
+                if dur == nil then
+                    row.cDur:SetText("-")
+                    row.cDur:SetTextColor(0.55, 0.55, 0.55, 1)
+                elseif wasInInstance and e == currentFullEntry then
+                    row.cDur:SetText((dur == 0) and "0s" or FormatShortDuration(dur))
+                    row.cDur:SetTextColor(r, g, b, 1)
+                else
+                    row.cDur:SetText(FormatShortDuration(dur))
+                    row.cDur:SetTextColor(0.85, 0.85, 0.85, 1)
+                end
+
                 local rem = (e.time or 0) + HOUR_SECONDS - now
                 if rem > 0 then
                     row.cStatus:SetText(string.format("|cffffaa00Locked (%s)|r", FormatShortDuration(rem)))
@@ -1347,9 +1412,6 @@ ToggleHistoryWindow = function()
     histFrame:SetShown(not histFrame:IsShown())
 end
 
---------------------------------------------------------------------------------
--- Layout, Visibility & OnUpdate for 1-Hour Bar
---------------------------------------------------------------------------------
 ApplyLayout = function()
     if not db then return end
     local fontPath = ResolveFontPath()
@@ -1523,9 +1585,6 @@ frame:SetScript("OnLeave", function()
     GameTooltip:Hide()
 end)
 
---------------------------------------------------------------------------------
--- Instance Tracking & Heuristic Detection
---------------------------------------------------------------------------------
 local function CloneEntry(src, fallbackClass, fallbackLevel)
     return {
         name = src.name,
@@ -1557,6 +1616,15 @@ local function FindFullEntry(matchField, matchVal, char)
         local fe = db.fullHistory[i]
         if fe and fe[matchField] == matchVal and fe.char == char then
             return fe
+        end
+    end
+    return nil
+end
+
+local function GetLastCharActiveEntry(activeList)
+    for i = #activeList, 1, -1 do
+        if activeList[i].char == charKey then
+            return activeList[i]
         end
     end
     return nil
@@ -1608,7 +1676,6 @@ local function CheckInstanceStatus()
             currentFullEntry.duration = math.max(0, time() - currentFullEntry.time)
         end
         wasInInstance = false
-        ignoreNextZoneIn = false
         currentSessionEntry = nil
         currentFullEntry = nil
         currentZoneInTime = nil
@@ -1628,30 +1695,24 @@ local function CheckInstanceStatus()
     if IsSecret(instanceMapID) then instanceMapID = nil end
 
     if not wasInInstance then
-        local isReload = ignoreNextZoneIn
-        ignoreNextZoneIn = false
         wasInInstance = true
         currentZoneInTime = time()
 
         local active = PruneAndGetActiveHistory()
-        local lastEntry = FindLastCharEntry(active)
-        local matchesLast = lastEntry
-            and lastEntry.mapID == instanceMapID
-            and lastEntry.difficulty == difficultyID
+        local lastEntry = GetLastCharActiveEntry(active)
+        local wasReset = pendingReset
 
-        if isReload then
-            if matchesLast then
-                currentSessionEntry = lastEntry
-                currentSessionEntry.name = name
-                currentFullEntry = FindFullEntry("time", lastEntry.time, lastEntry.char)
-                if currentFullEntry then
-                    currentFullEntry.name = name
-                end
-            else
-                currentSessionEntry = nil
-                currentFullEntry = nil
+        if not wasReset and lastEntry and lastEntry.time then
+            local myShortName = GetShortName(charKey)
+            local nameResetTime = db.lastResetByName and db.lastResetByName[name]
+            local charResetTime = db.lastResetByChar and myShortName and db.lastResetByChar[myShortName]
+            if (nameResetTime and nameResetTime > lastEntry.time)
+                or (charResetTime and charResetTime > lastEntry.time) then
+                wasReset = true
             end
-        elseif pendingReset or not matchesLast then
+        end
+
+        if wasReset or not lastEntry or lastEntry.mapID ~= instanceMapID or lastEntry.difficulty ~= difficultyID then
             RecordNewInstance(name, instanceMapID, difficultyID, difficultyName, currentZoneInTime, nil)
         else
             currentSessionEntry = lastEntry
@@ -1709,27 +1770,13 @@ local function VerifyGUIDZoneUID(guid)
     end
 end
 
-if hooksecurefunc then
-    if type(ResetInstances) == "function" then
-        pcall(hooksecurefunc, "ResetInstances", function()
-            pendingReset = true
-        end)
-    end
-    if C_UI and type(C_UI.Reload) == "function" then
-        pcall(hooksecurefunc, C_UI, "Reload", function()
-            if db then db._reloadTime = time() end
-        end)
-    end
-    if type(ReloadUI) == "function" then
-        pcall(hooksecurefunc, "ReloadUI", function()
-            if db then db._reloadTime = time() end
-        end)
-    end
+if type(ResetInstances) == "function" and hooksecurefunc then
+    hooksecurefunc("ResetInstances", function()
+        pendingReset = true
+        RecordResetForGroup(nil, true)
+    end)
 end
 
---------------------------------------------------------------------------------
--- Options Panel Widgets (Sliders, Scrollable Dropdowns & Color Picker)
---------------------------------------------------------------------------------
 local function CreateElvSlider(parent, label, minVal, maxVal, step, formatFunc, getVal, setVal, onAfterChange)
     local container = CreateFrame("Frame", nil, parent)
     container:SetSize(230, 38)
@@ -2093,9 +2140,6 @@ local function OpenAccentColorPicker()
     end
 end
 
---------------------------------------------------------------------------------
--- ElvUI-Skinned Options Panel Construction
---------------------------------------------------------------------------------
 local optionsPanel
 local function CreateOptionsPanel()
     if optionsPanel then return optionsPanel end
@@ -2116,7 +2160,7 @@ local function CreateOptionsPanel()
     ApplyConfiguredFont(subtitle, 11)
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
     subtitle:SetTextColor(0.7, 0.7, 0.7, 1)
-    subtitle:SetText("Hourly instance lock tracker (5/hr cap), full run log (/ih history) & reset announcer.")
+    subtitle:SetText("Hourly instance lock tracker (10/hr cap), full run log (/ih history) & reset announcer.")
 
     local headerLine = canvas:CreateTexture(nil, "ARTWORK")
     headerLine:SetPoint("TOPLEFT", subtitle, "BOTTOMLEFT", 0, -8)
@@ -2189,7 +2233,7 @@ local function CreateOptionsPanel()
 
     local cb4 = OptCheckbox(
         "Notify When Approaching Instance Cap",
-        "Displays 'You are nearing the instances per hour limit.' when you enter your 4th instance within the hour.",
+        "Displays 'You are nearing the instances per hour limit.' when you enter your 9th instance within the hour.",
         function() return db.notifyNearLimit end,
         function(v) db.notifyNearLimit = v end
     )
@@ -2438,13 +2482,11 @@ OpenOptions = function()
     end
 end
 
---------------------------------------------------------------------------------
--- Events & Slash Commands
---------------------------------------------------------------------------------
 local EVENTS = {
     "ADDON_LOADED",
     "PLAYER_ENTERING_WORLD",
     "ZONE_CHANGED_NEW_AREA",
+    "PLAYER_LOGOUT",
     "PLAYER_LEVEL_UP",
     "GROUP_ROSTER_UPDATE",
     "CHAT_MSG_SYSTEM",
@@ -2486,19 +2528,23 @@ frame:SetScript("OnEvent", function(self, event, ...)
                 db[k] = (type(v) == "table") and {} or v
             end
         end
-        if db.maxInstances == 10 then
+        if db.maxInstances == 5 then
             db.maxInstances = INSTANCE_CAP
         end
-        if db.minInstancesToShow and db.minInstancesToShow > INSTANCE_CAP then
-            db.minInstancesToShow = INSTANCE_CAP
-        end
-        if db._reloadTime and type(db._reloadTime) == "number" and (time() - db._reloadTime) <= 30 then
-            ignoreNextZoneIn = true
-        end
-        db._reloadTime = nil
-
         charKey = GetCharKey()
         table.sort(db.history, SortByEntryTime)
+
+        local now = time()
+        for k, t in pairs(db.lastResetByName) do
+            if type(t) ~= "number" or (now - t) >= HOUR_SECONDS then
+                db.lastResetByName[k] = nil
+            end
+        end
+        for k, t in pairs(db.lastResetByChar) do
+            if type(t) ~= "number" or (now - t) >= HOUR_SECONDS then
+                db.lastResetByChar[k] = nil
+            end
+        end
 
         local _, playerClass = UnitClass("player")
         if not IsAccessibleString(playerClass) then playerClass = nil end
@@ -2527,21 +2573,16 @@ frame:SetScript("OnEvent", function(self, event, ...)
         CreateMinimapButton()
         RefreshTheme()
 
-    elseif event == "PLAYER_ENTERING_WORLD" then
-        local _, isReloadingUi = ...
-        if not IsSecret(isReloadingUi) and isReloadingUi then
-            ignoreNextZoneIn = true
-        end
+    elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
         if db and db.useClassColor then
             RefreshTheme()
         end
         CheckInstanceStatus()
 
-    elseif event == "ZONE_CHANGED_NEW_AREA" then
-        if db and db.useClassColor then
-            RefreshTheme()
+    elseif event == "PLAYER_LOGOUT" then
+        if wasInInstance and currentFullEntry and currentFullEntry.time then
+            currentFullEntry.duration = math.max(0, time() - currentFullEntry.time)
         end
-        CheckInstanceStatus()
 
     elseif event == "PLAYER_LEVEL_UP" or event == "GROUP_ROSTER_UPDATE" then
         UpdateDisplay()
@@ -2550,8 +2591,10 @@ frame:SetScript("OnEvent", function(self, event, ...)
         local msg = ...
         if not IsAccessibleString(msg) then return end
 
-        if PAT_RESET_SUCCESS and msg:match(PAT_RESET_SUCCESS) then
+        local resetName = PAT_RESET_SUCCESS and msg:match(PAT_RESET_SUCCESS)
+        if resetName then
             pendingReset = true
+            RecordResetForGroup(resetName, false)
             local channel = GetGroupChatChannel()
             if channel and not IsInInstance() and C_ChatInfo and C_ChatInfo.SendAddonMessage then
                 pcall(C_ChatInfo.SendAddonMessage, "InstHist", "RESET", channel)
@@ -2559,10 +2602,12 @@ frame:SetScript("OnEvent", function(self, event, ...)
             if db and db.announceReset then
                 SendGroupChat(msg)
             end
-        elseif db and db.announceReset and db.announceFailed then
-            if (PAT_RESET_FAILED and msg:match(PAT_RESET_FAILED))
-                or (PAT_RESET_OFFLINE and msg:match(PAT_RESET_OFFLINE))
-                or (PAT_RESET_ZONING and msg:match(PAT_RESET_ZONING)) then
+        elseif (PAT_RESET_FAILED and msg:match(PAT_RESET_FAILED))
+            or (PAT_RESET_OFFLINE and msg:match(PAT_RESET_OFFLINE))
+            or (PAT_RESET_ZONING and msg:match(PAT_RESET_ZONING)) then
+            pendingReset = false
+            RollbackFailedReset()
+            if db and db.announceReset and db.announceFailed then
                 SendGroupChat(msg)
             end
         end
@@ -2578,8 +2623,10 @@ frame:SetScript("OnEvent", function(self, event, ...)
             or shortSender ~= playerName
 
         if isOtherPlayer then
-            if (PAT_RESET_SUCCESS_LOOSE and msg:match(PAT_RESET_SUCCESS_LOOSE)) or msg:lower():find("has been reset", 1, true) then
+            local resetName = PAT_RESET_SUCCESS_LOOSE and msg:match(PAT_RESET_SUCCESS_LOOSE)
+            if resetName or msg:lower():find("has been reset", 1, true) then
                 pendingReset = true
+                RecordResetForGroup(resetName, false)
             end
         end
 
@@ -2592,6 +2639,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
             local playerName = UnitName("player")
             if not IsAccessibleString(shortSender) or not IsAccessibleString(playerName) or shortSender ~= playerName then
                 pendingReset = true
+                RecordResetForGroup(nil, false)
             end
         end
 
