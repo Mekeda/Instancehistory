@@ -5,13 +5,13 @@ An hourly instance lockout tracker, full dungeon run logger, and reset announcer
 ## Features
 
 * **5-Instance Hourly Lockout Bar:** Tracks dungeon and raid entries over a rolling 1-hour window with a visual progress bar, per-entry tick markers, and a live countdown to your oldest expiring lock.
-* **Lockout Cap Warnings:** Prints a chat warning when you enter your 9th instance in an hour (`9/10`) and when you hit the hourly cap (`10/10`).
+* **Lockout Cap Warnings:** Prints a chat warning when you enter your 9th instance in an hour (`4/5`) and when you hit the hourly cap (`5/5`).
 * **Full Dungeon History Window (`/ih history`):**
   * Displays run `#` (click to toggle ascending/descending sort), **Instance**, class-colored **Character** with level, **Entered** timestamp, live/final **Duration**, and **Lock Status** (`Locked` / `Expired`).
   * Draggable, resizable, and lockable ElvUI-styled window with mouseover tooltips, a current-character filter, and Shift-Click log clearing.
 * **Cross-Character & Solo Alt-Swap Reset Detection:** Persists instance reset timestamps across logouts and character swaps so solo farms reset via an alt in the same group register cleanly as new runs when logging back in. Automatically rolls back failed reset attempts.
 * **Party / Raid Reset Announcer:** Automatically announces successful (and optionally failed) instance resets to Party, Raid, or Instance chat and syncs reset events across group members using the addon.
-* **Minimap Button:** Draggable minimap button supporting round and square minimaps, displaying a color-coded active lock badge (green `< 9`, yellow at `9`, red at `10`) and a hover tooltip listing current locks.
+* **Minimap Button:** Draggable minimap button supporting round and square minimaps, displaying a color-coded active lock badge (green `< 4`, yellow at `4`, red at `5`) and a hover tooltip listing current locks.
   * **Left-Click:** Toggle Full Dungeon History window
   * **Right-Click:** Open Options panel
   * **Drag:** Reposition around the minimap
