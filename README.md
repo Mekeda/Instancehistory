@@ -2,6 +2,8 @@
 
 An hourly instance lockout tracker, full dungeon run logger, and reset announcer built for **World of Warcraft: Forever** (`Interface: 16001`).
 
+Disclaimer: I do not sell/paywall the addon, I made it for personal use primarily and utilize the signature ElvUI style to unify my UI aesthetic.
+
 ## Features
 
 * **5-Instance Hourly Lockout Bar:** Tracks dungeon and raid entries over a rolling 1-hour window with a visual progress bar, per-entry tick markers, and a live countdown to your oldest expiring lock.
