@@ -1,8 +1,15 @@
-## Interface: 11509, 16001, 20506, 38002, 50504, 120100, 120105
+## Interface: 16001
+## AllowLoadGameType: standard, camelot
 ## Title: InstanceHistory
-## Notes: Tracks hourly instance history and announces instance resets to party/raid chat.
-## Author: Mek
-## Version: 1.0.0
+## Notes: Hourly instance lock tracker, alt reset helper, raid auto-logger, and dungeon GPH tracker.
+## Version: 2.0.0
 ## SavedVariables: InstanceHistoryDB
+## OptionalDeps: LibSharedMedia-3.0, ElvUI, Auctionator, TradeSkillMaster
 
-InstanceHistory.lua
+Core.lua
+Widgets.lua
+Tracker.lua
+AltHelper.lua
+History.lua
+GPH.lua
+Options.lua
